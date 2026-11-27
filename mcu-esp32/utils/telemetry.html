@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MCU Telemetry</title>
+
+    <!-- uPlot: tiny (~40kB), GPU-light, built for high-throughput streaming charts -->
+    <link rel="stylesheet" href="https://unpkg.com/uplot@1.6.31/dist/uPlot.min.css" />
+    <script src="https://unpkg.com/uplot@1.6.31/dist/uPlot.iife.min.js"></script>
+
+    <style>
+        :root {
+            --bg: #0d1117;
+            --panel: #161b22;
+            --grid: #21262d;
+            --text: #c9d1d9;
+            --muted: #8b949e;
+            --accent: #58a6ff;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        html,
+        body {
+            height: 100%;
+            margin: 0;
+        }
+
+        body {
+            background: var(--bg);
+            color: var(--text);
+            font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* ---- top bar ---- */
+        #bar {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 8px 12px;
+            background: var(--panel);
+            border-bottom: 1px solid var(--grid);
+        }
+
+        #bar button {
+            background: var(--accent);
+            color: #08111f;
+            border: 0;
+            border-radius: 5px;
+            padding: 6px 14px;
+            font: inherit;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        #bar button.stop {
+            background: #f85149;
+            color: #fff;
+        }
+
+        #bar button:disabled {
+            opacity: .5;
+            cursor: default;
+        }
+
+        #status {
+            color: var(--muted);
+        }
+
+        #status.ok {
+            color: #3fb950;
+        }
+
+        #status.err {
+            color: #f85149;
+        }
+
+        #stats {
+            margin-left: auto;
+            color: var(--muted);
+        }
+
+        /* ---- chart grid: 2 columns x 5 rows, compact ---- */
+        #grid {
+            flex: 1 1 auto;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            grid-auto-rows: 1fr;
+            gap: 4px;
+            padding: 4px;
+            min-height: 0;
+        }
+
+        .cell {
+            position: relative;
+            background: var(--panel);
+            border: 1px solid var(--grid);
+            border-radius: 4px;
+            overflow: hidden;
+            min-height: 0;
+        }
+
+        /* label overlaid on the chart, top-left with padding */
+        .cell .label {
+            position: absolute;
+            top: 5px;
+            left: 8px;
+            z-index: 10;
+            pointer-events: none;
+            display: flex;
+            gap: 10px;
+            align-items: baseline;
+            font-weight: 600;
+            text-shadow: 0 0 4px var(--panel), 0 0 4px var(--panel);
+        }
+
+        .cell .label .name {
+            color: var(--text);
+        }
+
+        .cell .label .val {
+            color: var(--muted);
+            font-weight: 400;
+        }
+
+        .cell .label .swatch {
+            display: inline-block;
+            width: 9px;
+            height: 9px;
+            border-radius: 2px;
+            margin-right: 3px;
+            vertical-align: -1px;
+        }
+
+        .uplot,
+        .u-wrap {
+            width: 100% !important;
+        }
+
+        /* hover tooltip */
+        .u-tooltip {
+            position: absolute;
+            top: 0;
+            left: 0;
+            pointer-events: none;
+            z-index: 20;
+            background: rgba(13, 17, 23, .92);
+            border: 1px solid var(--grid);
+            border-radius: 4px;
+            padding: 4px 6px;
+            font: 11px ui-monospace, monospace;
+            color: var(--text);
+            white-space: nowrap;
+            display: none;
+        }
+
+        .u-tooltip .t {
+            color: var(--muted);
+            margin-bottom: 2px;
+        }
+
+        .u-tooltip .sw {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 2px;
+            margin-right: 4px;
+            vertical-align: -1px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="bar">
+        <button id="connect">Connect</button>
+        <button id="pause">Pause</button>
+        <span id="status">disconnected</span>
+        <span id="stats"></span>
+    </div>
+
+    <div id="grid"></div>
+
+    <script>
+        "use strict";
+
+        /* =============================================================================
+         * CONFIG  — edit freely
+         * ===========================================================================*/
+
+        // UART config (mirrors src/config.rs)
+        const BAUD_RATE = 115200;
+        const FRAME_HEADER = [0xEA, 0xBC];   // MONITOR_HEADER
+
+        // Visible time window, in seconds. The chart fills up, then slides left as new
+        // samples arrive on the right edge.
+        const WINDOW_SECONDS = 30;
+
+        // Hard cap on retained samples per series (safety net; ~20 fps * window).
+        const MAX_POINTS = 4000;
+
+        // ---- Metric IDs (copy-paste from src/monitor.rs `MetricId`) ----------------
+        // The `metrics()` order in monitor.rs is also the on-wire order, but the parser
+        // keys off the `id` byte so order here only documents intent.
+        const METRIC = {
+            POT: 0x01,
+            V_MOTOR: 0x02,
+            ENC_RPM: 0x03,
+            START: 0x04,
+            STOP: 0x05,
+            CW: 0x06,
+            CCW: 0x07,
+            STALLED: 0x08,
+            STATE: 0x09,
+            DIR: 0x0A,
+            TARGET_RPM: 0x0B,
+            ACTUAL_RPM: 0x0C,
+            CURRENT: 0x0D,
+            DUTY: 0x0E,
+            DUTY_DELTA: 0x0F,
+            ERROR: 0x10,
+        };
+
+        // Value tags (from `Value::tag` in monitor.rs)
+        const TAG_U8 = 0x01;   // 1 byte, unsigned
+        const TAG_I16 = 0x04;   // 2 bytes, signed, little-endian
+        const TAG_F32 = 0x05;   // 4 bytes, IEEE-754 float, little-endian
+
+        // Number of metrics in a frame (drives the parser). 16 in monitor.rs.
+        const METRIC_COUNT = 16;
+
+        const PALETTE = ["#58a6ff", "#f0883e", "#3fb950", "#db61a2", "#d29922"];
+
+        // ---- Chart layout ----------------------------------------------------------
+        // 10 cells laid out as 2 columns x 5 rows (column-major order so column 1 is
+        // filled top-to-bottom, then column 2). Each chart lists one or more series.
+        // min/max set the fixed y-range — tune these to your signals.
+        //
+        // Digital/flag metrics are i16/u8 ranges; analog (Pot/VMotor) are raw ADS1115
+        // counts. These are best-effort starting points — adjust to taste.
+        const CHARTS = [
+            // --- column 1 ---
+            {
+                title: "Pot (raw)", min: 0, max: 32767, series: [
+                    {id: METRIC.POT, name: "pot"}]
+            },
+
+            {
+                title: "V Motor (raw)", min: 0, max: 4096, series: [
+                    {id: METRIC.V_MOTOR, name: "vmotor"}]
+            },
+
+            {
+                title: "RPM target/actual", min: 0, max: 1600, series: [
+                    {id: METRIC.TARGET_RPM, name: "target"},
+                    {id: METRIC.ACTUAL_RPM, name: "actual"}]
+            },
+
+            {
+                title: "Error (%)", min: -100, max: 100, series: [
+                    {id: METRIC.ERROR, name: "error"}]
+            },
+
+            {
+                title: "Duty (raw)", min: 0, max: 2048, series: [
+                    {id: METRIC.DUTY, name: "duty"}]
+            },
+
+            // Raw-count delta on a symmetric-log (asinh) scale so small 1-2 count
+            // steps are visible alongside the larger startup kick; asinh handles
+            // the sign and the zeros in the deadband (pure log cannot).
+            {
+                title: "Duty delta", min: -100, max: 100, distr: 4, asinh: 1, series: [
+                    {id: METRIC.DUTY_DELTA, name: "delta"}]
+            },
+
+            // --- column 2 ---
+            {
+                title: "Start / Stop", min: -0.1, max: 1.1, series: [
+                    {id: METRIC.START, name: "start"},
+                    {id: METRIC.STOP, name: "stop"}]
+            },
+
+            {
+                title: "CW / CCW", min: -0.1, max: 1.1, series: [
+                    {id: METRIC.CW, name: "cw"},
+                    {id: METRIC.CCW, name: "ccw"}]
+            },
+
+            {
+                title: "Motor state", min: -0.1, max: 1.1, series: [
+                    {id: METRIC.STATE, name: "run"}]
+            },
+
+            {
+                title: "Direction", min: -0.1, max: 1.1, series: [
+                    {id: METRIC.DIR, name: "ccw=1"}]
+            },
+
+            {
+                title: "Stalled", min: -0.1, max: 1.1, series: [
+                    {id: METRIC.STALLED, name: "stalled"}]
+            },
+        ];
+
+        /* =============================================================================
+         * FRAME DECODER
+         * ===========================================================================*/
+
+        // Decode one frame body (everything after the 2-byte header) starting at
+        // `start`. Returns { values: Map<id,number>, end } on success (`end` is the
+        // index just past the CRC byte), or null if the buffer is too short, or
+        // `false` if the CRC is invalid (caller should resync).
+        function decodeFrame(buf, start) {
+            let p = start;
+            const values = new Map();
+            let crc = 0; // wrapping byte sum across the payload (header excluded)
+
+            for (let i = 0; i < METRIC_COUNT; i++) {
+                if (p + 2 > buf.length) return null;       // need id + tag
+                const id = buf[p];
+                const tag = buf[p + 1];
+                crc = (crc + id + tag) & 0xff;
+                p += 2;
+
+                if (tag === TAG_U8) {
+                    if (p + 1 > buf.length) return null;
+                    const v = buf[p];
+                    crc = (crc + v) & 0xff;
+                    values.set(id, v);
+                    p += 1;
+                } else if (tag === TAG_I16) {
+                    if (p + 2 > buf.length) return null;
+                    const lo = buf[p], hi = buf[p + 1];
+                    crc = (crc + lo + hi) & 0xff;
+                    let v = lo | (hi << 8);
+                    if (v & 0x8000) v -= 0x10000;            // sign-extend
+                    values.set(id, v);
+                    p += 2;
+                } else if (tag === TAG_F32) {
+                    if (p + 4 > buf.length) return null;
+                    crc = (crc + buf[p] + buf[p + 1] + buf[p + 2] + buf[p + 3]) & 0xff;
+                    const v = new DataView(buf.buffer, buf.byteOffset + p, 4).getFloat32(0, true);
+                    values.set(id, v);
+                    p += 4;
+                } else {
+                    return false;                            // unknown tag -> resync
+                }
+            }
+
+            if (p + 1 > buf.length) return null;          // need CRC byte
+            const frameCrc = buf[p];
+            p += 1;
+            if (frameCrc !== crc) return false;           // bad CRC -> resync
+
+            return {values, end: p};
+        }
+
+        // Streaming framer: feed it raw chunks, get back decoded frames.
+        class Framer {
+            constructor(onFrame) {
+                this.buf = new Uint8Array(0);
+                this.onFrame = onFrame;
+            }
+            push(chunk) {
+                // append
+                const merged = new Uint8Array(this.buf.length + chunk.length);
+                merged.set(this.buf, 0);
+                merged.set(chunk, this.buf.length);
+                this.buf = merged;
+                this._parse();
+            }
+            _parse() {
+                const buf = this.buf;
+                let i = 0;
+                while (i + FRAME_HEADER.length <= buf.length) {
+                    if (buf[i] !== FRAME_HEADER[0] || buf[i + 1] !== FRAME_HEADER[1]) {
+                        i++;
+                        continue;
+                    }
+                    const res = decodeFrame(buf, i + FRAME_HEADER.length);
+                    if (res === null) break;          // incomplete: wait for more bytes
+                    if (res === false) {i++; continue;} // bad frame: slide past header
+                    this.onFrame(res.values);
+                    i = res.end;                      // jump to next frame
+                }
+                this.buf = buf.subarray(i);         // retain unconsumed tail
+            }
+        }
+
+        /* =============================================================================
+         * CHARTS
+         * ===========================================================================*/
+
+        const grid = document.getElementById("grid");
+
+        // 2 columns x 6 rows, column-major: reorder CHARTS into row-major DOM order so
+        // CSS grid (which fills rows first) places col1 top->bottom then col2.
+        const ROWS = 6;
+        function toRowMajor(arr) {
+            const cols = Math.ceil(arr.length / ROWS);
+            const out = [];
+            for (let r = 0; r < ROWS; r++)
+                for (let c = 0; c < cols; c++) {
+                    const idx = c * ROWS + r;
+                    if (idx < arr.length) out.push(arr[idx]);
+                }
+            return out;
+        }
+
+        // shared monotonically-increasing x axis (seconds since connect)
+        let xs = [];
+        // per-metric-id ring of values aligned with xs
+        const seriesData = new Map();   // id -> number[]
+        for (const c of CHARTS) for (const s of c.series) seriesData.set(s.id, []);
+
+        const charts = []; // { uplot, cfg, valEls: [span...] }
+
+        // Floating tooltip that follows the cursor and lists each series value
+        // at the hovered sample.
+        function tooltipPlugin() {
+            let tip;
+            return {
+                hooks: {
+                    init: (u) => {
+                        tip = document.createElement("div");
+                        tip.className = "u-tooltip";
+                        u.over.appendChild(tip);
+                    },
+                    setCursor: (u) => {
+                        const {idx, left, top} = u.cursor;
+                        if (idx == null || left < 0) {
+                            tip.style.display = "none";
+                            return;
+                        }
+                        const x = u.data[0][idx];
+                        let html = `<div class="t">t ${x.toFixed(2)}s</div>`;
+                        for (let i = 1; i < u.series.length; i++) {
+                            const s = u.series[i];
+                            const v = u.data[i][idx];
+                            html += `<div><span class="sw" style="background:${s.stroke}"></span>${s.label}: ${v == null ? "–" : v}</div>`;
+                        }
+                        tip.innerHTML = html;
+                        tip.style.display = "block";
+                        const w = tip.offsetWidth, h = tip.offsetHeight;
+                        let lx = left + 12, ty = top + 12;
+                        if (lx + w > u.over.clientWidth) lx = left - w - 12;
+                        if (ty + h > u.over.clientHeight) ty = top - h - 12;
+                        tip.style.transform = `translate(${lx}px, ${ty}px)`;
+                    },
+                },
+            };
+        }
+
+        function buildCharts() {
+            for (const cfg of toRowMajor(CHARTS)) {
+                const cell = document.createElement("div");
+                cell.className = "cell";
+
+                // overlaid label with per-series swatch + live value
+                const label = document.createElement("div");
+                label.className = "label";
+                const nameEl = document.createElement("span");
+                nameEl.className = "name";
+                nameEl.textContent = cfg.title;
+                label.appendChild(nameEl);
+
+                const valEls = [];
+                cfg.series.forEach((s, k) => {
+                    const wrap = document.createElement("span");
+                    wrap.className = "val";
+                    const sw = document.createElement("span");
+                    sw.className = "swatch";
+                    sw.style.background = PALETTE[k % PALETTE.length];
+                    const v = document.createElement("span");
+                    v.textContent = "–";
+                    if (cfg.series.length > 1) wrap.appendChild(sw);
+                    wrap.appendChild(v);
+                    label.appendChild(wrap);
+                    valEls.push(v);
+                });
+
+                cell.appendChild(label);
+                grid.appendChild(cell);
+
+                const uplotSeries = [{}].concat(cfg.series.map((s, k) => ({
+                    label: s.name,
+                    stroke: PALETTE[k % PALETTE.length],
+                    width: 1.5,
+                    points: {show: false},
+                })));
+
+                const opts = {
+                    width: cell.clientWidth,
+                    height: cell.clientHeight,
+                    series: uplotSeries,
+                    legend: {show: false},
+                    cursor: {show: true, x: true, y: false},
+                    plugins: [tooltipPlugin()],
+                    scales: {
+                        x: {
+                            time: false,
+                            // sliding window anchored to the latest sample
+                            range: (u) => {
+                                const d = u.data[0];
+                                if (!d || d.length === 0) return [0, WINDOW_SECONDS];
+                                const last = d[d.length - 1];
+                                return [last - WINDOW_SECONDS, last];
+                            },
+                        },
+                        y: {
+                            distr: cfg.distr ?? 1,              // 1=linear, 3=log, 4=asinh (symmetric log)
+                            ...(cfg.distr === 4 ? {asinh: cfg.asinh ?? 1} : {}),
+                            range: [cfg.min, cfg.max],
+                        },
+                    },
+                    axes: [
+                        {
+                            stroke: "#8b949e",
+                            grid: {stroke: "#21262d", width: 1},
+                            ticks: {stroke: "#21262d", width: 1},
+                            size: 22,
+                            font: "10px ui-monospace, monospace",
+                        },
+                        {
+                            stroke: "#8b949e",
+                            grid: {stroke: "#21262d", width: 1},
+                            ticks: {stroke: "#21262d", width: 1},
+                            // fixed width so plot areas line up across all charts;
+                            // wide enough for 5-digit values like 32767
+                            size: 52,
+                            font: "10px ui-monospace, monospace",
+                        },
+                    ],
+                    padding: [14, 6, 0, 0],
+                };
+
+                const initData = [[]].concat(cfg.series.map(() => []));
+                const u = new uPlot(opts, initData, cell);
+
+                const ro = new ResizeObserver(() => {
+                    u.setSize({width: cell.clientWidth, height: cell.clientHeight});
+                });
+                ro.observe(cell);
+
+                charts.push({uplot: u, cfg, valEls});
+            }
+        }
+
+        // Trim everything older than the window (with a little slack) to bound memory.
+        function trim() {
+            if (xs.length < 2) return;
+            const cutoff = xs[xs.length - 1] - WINDOW_SECONDS * 1.2;
+            let drop = 0;
+            while (drop < xs.length - 1 && xs[drop] < cutoff) drop++;
+            if (xs.length > MAX_POINTS) drop = Math.max(drop, xs.length - MAX_POINTS);
+            if (drop > 0) {
+                xs = xs.slice(drop);
+                for (const arr of seriesData.values()) {
+                    const trimmed = arr.slice(drop);
+                    arr.length = 0;
+                    Array.prototype.push.apply(arr, trimmed);
+                }
+            }
+        }
+
+        /* =============================================================================
+         * INGEST + RENDER LOOP
+         * ===========================================================================*/
+
+        let t0 = null;
+        let frameCount = 0;
+        let lastValues = new Map();
+
+        function onFrame(values) {
+            const now = performance.now() / 1000;
+            if (t0 === null) t0 = now;
+            const t = now - t0;
+
+            xs.push(t);
+            for (const [id, arr] of seriesData) {
+                arr.push(values.has(id) ? values.get(id) : null);
+            }
+            lastValues = values;
+            frameCount++;
+        }
+
+        let dirty = false;
+        let lastStatsT = 0;
+        let framesAtLastStats = 0;
+
+        // When paused, ingestion keeps running but the charts stop redrawing, so
+        // uPlot holds its last frame and you can freely hover/explore it.
+        let paused = false;
+        const pauseBtn = document.getElementById("pause");
+        pauseBtn.addEventListener("click", () => {
+            paused = !paused;
+            pauseBtn.textContent = paused ? "Resume" : "Pause";
+            pauseBtn.classList.toggle("stop", paused);
+        });
+
+        function render() {
+            if (!paused && xs.length) {
+                trim();
+                for (const ch of charts) {
+                    const data = [xs].concat(ch.cfg.series.map((s) => seriesData.get(s.id)));
+                    ch.uplot.setData(data); // resetScales=true so the sliding-window x range() runs each frame
+                    // live values in the overlaid label
+                    ch.cfg.series.forEach((s, k) => {
+                        const v = lastValues.get(s.id);
+                        ch.valEls[k].textContent =
+                            v === undefined ? "–" : Number.isInteger(v) ? String(v) : v.toFixed(2);
+                    });
+                }
+            }
+
+            // throughput readout once per second
+            const nowS = performance.now() / 1000;
+            if (nowS - lastStatsT >= 1) {
+                const fps = (frameCount - framesAtLastStats) / (nowS - lastStatsT);
+                document.getElementById("stats").textContent =
+                    `${frameCount} frames · ${fps.toFixed(0)} fps`;
+                lastStatsT = nowS;
+                framesAtLastStats = frameCount;
+            }
+
+            requestAnimationFrame(render);
+        }
+
+        /* =============================================================================
+         * WEB SERIAL
+         * ===========================================================================*/
+
+        const connectBtn = document.getElementById("connect");
+        const statusEl = document.getElementById("status");
+
+        let port = null;
+        let reader = null;
+        let keepReading = false;
+
+        function setStatus(text, cls) {
+            statusEl.textContent = text;
+            statusEl.className = cls || "";
+        }
+
+        async function connect() {
+            if (!("serial" in navigator)) {
+                setStatus("Web Serial not supported — use Chrome or Edge", "err");
+                return;
+            }
+            try {
+                // Browser shows a native picker of available USB serial devices; the user
+                // selects the board here (no fragile auto-identification needed).
+                port = await navigator.serial.requestPort();
+                await port.open({baudRate: BAUD_RATE});
+            } catch (e) {
+                setStatus("connection cancelled / failed: " + e.message, "err");
+                port = null;
+                return;
+            }
+
+            setStatus("connected @ " + BAUD_RATE + " baud", "ok");
+            connectBtn.textContent = "Disconnect";
+            connectBtn.classList.add("stop");
+
+            const framer = new Framer(onFrame);
+            keepReading = true;
+
+            (async () => {
+                while (port && port.readable && keepReading) {
+                    reader = port.readable.getReader();
+                    try {
+                        while (true) {
+                            const {value, done} = await reader.read();
+                            if (done) break;
+                            if (value) framer.push(value);
+                        }
+                    } catch (e) {
+                        setStatus("read error: " + e.message, "err");
+                    } finally {
+                        reader.releaseLock();
+                        reader = null;
+                    }
+                }
+            })();
+        }
+
+        async function disconnect() {
+            keepReading = false;
+            try {if (reader) await reader.cancel();} catch (_) { }
+            try {if (port) await port.close();} catch (_) { }
+            port = null;
+            setStatus("disconnected");
+            connectBtn.textContent = "Connect";
+            connectBtn.classList.remove("stop");
+        }
+
+        connectBtn.addEventListener("click", () => {
+            if (port) disconnect(); else connect();
+        });
+
+        /* =============================================================================
+         * BOOT
+         * ===========================================================================*/
+        buildCharts();
+        requestAnimationFrame(render);
+    </script>
+</body>
+
+</html>

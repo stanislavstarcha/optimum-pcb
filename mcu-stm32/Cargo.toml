@@ -1,0 +1,55 @@
+[package]
+edition      = "2024"
+name         = "optimum"
+rust-version = "1.92"
+version      = "0.1.0"
+
+[[bin]]
+name = "optimum"
+path = "./src/bin/main.rs"
+
+[dependencies]
+# TIM2 = encoder, TIM3 = motor PWM, so the time driver gets TIM15.
+embassy-stm32 = { version = "0.6.0", features = [
+  "defmt",
+  "stm32f302cb",
+  "memory-x",
+  "time-driver-tim15",
+  "exti",
+  "unstable-pac",
+] }
+embassy-executor = { version = "0.10.0", features = [
+  "defmt",
+  "platform-cortex-m",
+  "executor-thread",
+] }
+embassy-time    = { version = "0.5.1", features = ["defmt"] }
+embassy-sync    = { version = "0.8.0", features = ["defmt"] }
+embassy-futures = { version = "0.1.2", features = ["defmt"] }
+
+defmt       = "1.0"
+defmt-rtt   = "1.2"
+panic-probe = { version = "1.0", features = ["print-defmt"] }
+
+cortex-m         = { version = "0.7.7", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m-rt      = "0.7.5"
+critical-section = "1.2.0"
+
+embedded-hal-async = "1.0.0"
+embedded-graphics  = "0.8"
+profont            = "0.7"
+heapless           = "0.9"
+
+[profile.dev]
+# Rust debug is too slow.
+# For debug builds always builds with some optimization
+opt-level = "s"
+
+[profile.release]
+codegen-units    = 1     # LLVM can perform better optimizations using a single thread
+debug            = 2
+debug-assertions = false
+incremental      = false
+lto              = 'fat'
+opt-level        = 's'
+overflow-checks  = false

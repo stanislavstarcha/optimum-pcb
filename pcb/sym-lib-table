@@ -1,0 +1,7 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "B1205") (type "KiCad") (uri "${KIPRJMOD}/symbols/B0505S.kicad_sym") (options "") (descr ""))
+	(lib (name "IR2127PBF") (type "KiCad") (uri "${KIPRJMOD}/symbols/IR2127PBF.kicad_sym") (options "") (descr ""))
+	(lib (name "GBJ5010-BP") (type "KiCad") (uri "${KIPRJMOD}/symbols/GBJ5010-BP.kicad_sym") (options "") (descr ""))
+	(lib (name "custom") (type "KiCad") (uri "${KIPRJMOD}/symbols") (options "") (descr ""))
+)

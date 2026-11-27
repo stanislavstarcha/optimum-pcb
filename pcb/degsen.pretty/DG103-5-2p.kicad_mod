@@ -1,0 +1,122 @@
+(footprint "DG103-5-2p"
+	(version 20241129)
+	(generator "pcbnew")
+	(generator_version "9.0")
+	(layer "F.Cu")
+	(property "Reference" "REF**"
+		(at 0 -0.5 0)
+		(unlocked yes)
+		(layer "Rescue")
+		(uuid "493bb62e-249f-4a22-b54a-415e676febda")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "DG103-5-2p"
+		(at -0.4 -12.3 0)
+		(unlocked yes)
+		(layer "User.6")
+		(uuid "60710974-2c74-4292-8dc1-43a45e3174bb")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Footprint" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "cda4a610-38ab-4d0e-ac33-dc622c5d6780")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "f4063735-64ed-4cca-bb82-63416676c385")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "e70a36c0-d34b-479f-92d6-daa26cd24d35")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr smd)
+	(fp_rect
+		(start -2.5 -6)
+		(end 7.5 7.2)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(fill no)
+		(layer "F.SilkS")
+		(uuid "92aea30b-28c0-469c-9654-128754c1ebe6")
+	)
+	(fp_text user "${REFERENCE}"
+		(at -0.4 -10.8 0)
+		(unlocked yes)
+		(layer "User.6")
+		(uuid "cbe6dddc-fd85-44ac-affa-16b12adf7694")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(pad "1" thru_hole roundrect
+		(at 0 0)
+		(size 2.4 2.4)
+		(drill 1.4)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(roundrect_rratio 0.15)
+		(thermal_bridge_angle 45)
+		(uuid "328b9156-1bb8-48d5-abd9-c5b64918300f")
+	)
+	(pad "2" thru_hole circle
+		(at 5 0)
+		(size 2.4 2.4)
+		(drill 1.4)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "5674626b-b774-4920-baf7-5cda3d78d9f9")
+	)
+	(embedded_fonts no)
+	(model "${KIPRJMOD}/footprints/DG103-5.0-02P-14-1000A&Z(H).stp"
+		(offset
+			(xyz -2.5 -10 2.8)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz -54 -0 -0)
+		)
+	)
+)
